@@ -1,0 +1,197 @@
+{
+  "name": "TechDetect - Domain Intelligence API",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "techdetect",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "techdetect-api"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "domain",
+              "name": "domain",
+              "value": "={{ $json.body.domain || $json.query.domain || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "layers",
+              "name": "layers",
+              "value": "={{ $json.body.layers || $json.query.layers || 'dns,ssl,http' }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "set-input",
+      "name": "Parse Input",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// TechDetect DNS Layer — via Google DNS-over-HTTPS\n// ============================================================\n\nconst domain = $input.first().json.domain;\nif (!domain) return [{ json: { error: 'No domain provided' } }];\n\nconst layers = $input.first().json.layers.split(',').map(l => l.trim());\nif (!layers.includes('dns')) return [{ json: { _skip_dns: true } }];\n\nasync function dnsQuery(name, type) {\n  try {\n    const resp = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${type}`);\n    const data = await resp.json();\n    return data.Answer || [];\n  } catch (e) {\n    return [];\n  }\n}\n\n// --- Fingerprint databases ---\nconst SPF_VENDORS = {\n  'spf.protection.outlook.com': ['microsoft_365', 'email'],\n  '_spf.google.com': ['google_workspace', 'email'],\n  'spf.hubspot.com': ['hubspot', 'marketing'],\n  'spf.salesforce.com': ['salesforce', 'crm'],\n  'sendgrid.net': ['sendgrid', 'email_delivery'],\n  'spf.mandrillapp.com': ['mailchimp', 'marketing'],\n  'spf.sendinblue.com': ['brevo', 'marketing'],\n  'amazonses.com': ['amazon_ses', 'email_delivery'],\n  'mailgun.org': ['mailgun', 'email_delivery'],\n  'spf.zoho.eu': ['zoho', 'email'],\n  'zoho.com': ['zoho', 'email'],\n  'spf.freshdesk.com': ['freshdesk', 'support'],\n  'mktomail.com': ['marketo', 'marketing'],\n  'spf.messagelabs.com': ['symantec_email', 'security'],\n  'pphosted.com': ['proofpoint', 'security'],\n  'spf.mtasv.net': ['postmark', 'email_delivery'],\n  'mail.zendesk.com': ['zendesk', 'support'],\n  'servers.mcsv.net': ['mailchimp', 'marketing'],\n  'spf.klaviyo.com': ['klaviyo', 'marketing'],\n  'spf.sparkpostmail.com': ['sparkpost', 'email_delivery'],\n  'mimecast': ['mimecast', 'security'],\n  'barracuda': ['barracuda', 'security'],\n};\n\nconst MX_VENDORS = {\n  'protection.outlook.com': 'microsoft_365',\n  'google.com': 'google_workspace',\n  'googlemail.com': 'google_workspace',\n  'zoho.eu': 'zoho',\n  'zoho.com': 'zoho',\n  'pphosted.com': 'proofpoint',\n  'mimecast.com': 'mimecast',\n  'barracudanetworks.com': 'barracuda',\n  'protonmail.ch': 'protonmail',\n  'mail.protection.outlook.com': 'microsoft_365',\n  'secureserver.net': 'godaddy',\n  'emailsrvr.com': 'rackspace',\n};\n\nconst NS_VENDORS = {\n  'cloudflare.com': 'cloudflare',\n  'awsdns': 'aws_route53',\n  'azure-dns': 'azure_dns',\n  'googledomains.com': 'google_domains',\n  'domaincontrol.com': 'godaddy',\n  'registrar-servers.com': 'namecheap',\n  'digitalocean.com': 'digitalocean',\n  'ovh.net': 'ovh',\n  'hetzner.com': 'hetzner',\n  'transip.nl': 'transip',\n  'combell.com': 'combell',\n};\n\nconst CRM_TXT_PATTERNS = {\n  'salesforce-': 'salesforce',\n  'pardot': 'salesforce_pardot',\n  'hubspot': 'hubspot',\n  'zoho-verification': 'zoho_crm',\n  'pipedrive-verification': 'pipedrive',\n  'freshdesk-verification': 'freshworks',\n  'freshsales-verification': 'freshworks',\n  'msdynamics': 'dynamics_365',\n};\n\nconst DOMAIN_VERIFY_PATTERNS = {\n  'MS=ms': 'microsoft',\n  'atlassian-domain-verification': 'atlassian',\n  'apple-domain-verification': 'apple_business',\n  'facebook-domain-verification': 'meta_business',\n  'teamviewer-sso-verification': 'teamviewer',\n  'docusign': 'docusign',\n  'slack-domain-verification': 'slack',\n  'stripe-verification': 'stripe',\n  'notion-domain-verification': 'notion',\n};\n\nconst AZURE_CNAME_TARGETS = {\n  '.azurewebsites.net': 'azure_app_service',\n  '.azure-api.net': 'azure_api_management',\n  '.cloudapp.azure.com': 'azure_vm',\n  '.trafficmanager.net': 'azure_traffic_manager',\n  '.blob.core.windows.net': 'azure_blob_storage',\n  '.azureedge.net': 'azure_cdn',\n  '.database.windows.net': 'azure_sql',\n  '.redis.cache.windows.net': 'azure_redis',\n  '.azurefd.net': 'azure_front_door',\n  '.azurestaticapps.net': 'azure_static_web_apps',\n  '.powerappsportals.com': 'azure_power_apps',\n  '.crm4.dynamics.com': 'dynamics_365_online',\n  'login.microsoftonline.com': 'azure_ad',\n  '.msappproxy.net': 'azure_ad_app_proxy',\n  '.sharepoint.com': 'sharepoint_online',\n};\n\nconst CRM_CNAME_TARGETS = {\n  '.force.com': 'salesforce',\n  '.salesforce.com': 'salesforce',\n  '.my.salesforce.com': 'salesforce',\n  '.pardot.com': 'salesforce_pardot',\n  '.hubspot.com': 'hubspot',\n  '.hubspotpagebuilder.com': 'hubspot',\n  '.hs-sites.com': 'hubspot',\n  '.crm.dynamics.com': 'dynamics_365',\n  '.dynamics.com': 'dynamics_365',\n  '.zoho.com': 'zoho_crm',\n  '.zoho.eu': 'zoho_crm',\n  '.pipedrive.com': 'pipedrive',\n  '.freshworks.com': 'freshworks',\n  '.freshdesk.com': 'freshworks',\n  '.zendesk.com': 'zendesk',\n  '.intercom.io': 'intercom',\n  '.activehosted.com': 'activecampaign',\n};\n\nconst result = {\n  email_provider: null,\n  has_microsoft_365: false,\n  has_microsoft_teams: false,\n  has_google_workspace: false,\n  mx_records: [],\n  dns_provider: null,\n  azure_services: [],\n  crm_detected: null,\n  domain_verifications: [],\n  marketing_tools: [],\n  security_tools: [],\n  email_delivery_tools: [],\n  dmarc_policy: null,\n  email_security_score: 0,\n  vendors_detected: [],\n};\n\nfunction addVendor(v) {\n  if (!result.vendors_detected.includes(v)) result.vendors_detected.push(v);\n}\n\n// --- MX records ---\nconst mxAnswers = await dnsQuery(domain, 'MX');\nfor (const a of mxAnswers) {\n  const host = (a.data || '').split(' ').pop().replace(/\\.$/, '').toLowerCase();\n  if (host) result.mx_records.push(host);\n}\nfor (const host of result.mx_records) {\n  for (const [pattern, vendor] of Object.entries(MX_VENDORS)) {\n    if (host.includes(pattern)) {\n      result.email_provider = vendor;\n      if (vendor === 'microsoft_365') result.has_microsoft_365 = true;\n      if (vendor === 'google_workspace') result.has_google_workspace = true;\n      addVendor(vendor);\n      break;\n    }\n  }\n  if (result.email_provider) break;\n}\n\n// --- TXT records (SPF + verifications) ---\nconst txtAnswers = await dnsQuery(domain, 'TXT');\nconst txtRecords = txtAnswers.map(a => (a.data || '').replace(/^\"|\"$/g, ''));\n\n// SPF\nconst spfRecord = txtRecords.find(r => r.startsWith('v=spf1'));\nif (spfRecord) {\n  const includes = spfRecord.split(' ').filter(m => m.startsWith('include:')).map(m => m.replace('include:', ''));\n  for (const inc of includes) {\n    for (const [pattern, [vendor, category]] of Object.entries(SPF_VENDORS)) {\n      if (inc.includes(pattern)) {\n        addVendor(vendor);\n        if (category === 'marketing' && !result.marketing_tools.includes(vendor)) result.marketing_tools.push(vendor);\n        if (category === 'security' && !result.security_tools.includes(vendor)) result.security_tools.push(vendor);\n        if (category === 'email_delivery' && !result.email_delivery_tools.includes(vendor)) result.email_delivery_tools.push(vendor);\n        if (vendor === 'microsoft_365') { result.has_microsoft_365 = true; result.email_provider = result.email_provider || 'microsoft_365'; }\n        if (vendor === 'google_workspace') { result.has_google_workspace = true; result.email_provider = result.email_provider || 'google_workspace'; }\n      }\n    }\n  }\n}\n\n// CRM TXT verification\nconst crmTxtHits = [];\nconst domainVerifications = [];\nfor (const txt of txtRecords) {\n  const tl = txt.toLowerCase();\n  for (const [pattern, crm] of Object.entries(CRM_TXT_PATTERNS)) {\n    if (tl.startsWith(pattern.toLowerCase()) && !crmTxtHits.includes(crm)) crmTxtHits.push(crm);\n  }\n  for (const [pattern, svc] of Object.entries(DOMAIN_VERIFY_PATTERNS)) {\n    if (tl.startsWith(pattern.toLowerCase()) && !domainVerifications.includes(svc)) domainVerifications.push(svc);\n  }\n}\nresult.domain_verifications = domainVerifications;\n\n// --- DMARC ---\nconst dmarcAnswers = await dnsQuery(`_dmarc.${domain}`, 'TXT');\nfor (const a of dmarcAnswers) {\n  const raw = (a.data || '').replace(/^\"|\"$/g, '');\n  for (const part of raw.split(';')) {\n    if (part.trim().startsWith('p=')) result.dmarc_policy = part.trim().substring(2);\n  }\n}\n\n// --- NS records ---\nconst nsAnswers = await dnsQuery(domain, 'NS');\nfor (const a of nsAnswers) {\n  const host = (a.data || '').replace(/\\.$/, '').toLowerCase();\n  for (const [pattern, vendor] of Object.entries(NS_VENDORS)) {\n    if (host.includes(pattern)) {\n      result.dns_provider = vendor;\n      addVendor(vendor);\n      break;\n    }\n  }\n  if (result.dns_provider) break;\n}\n\n// --- M365 CNAME checks ---\nconst m365Cnames = ['autodiscover', 'lyncdiscover', 'sip', 'enterpriseregistration'];\nconst m365Hits = [];\nfor (const sub of m365Cnames) {\n  const ans = await dnsQuery(`${sub}.${domain}`, 'CNAME');\n  for (const a of ans) {\n    const target = (a.data || '').replace(/\\.$/, '').toLowerCase();\n    if (target.includes('outlook.com') || target.includes('microsoft.com') || target.includes('lync.com')) {\n      m365Hits.push(sub);\n    }\n  }\n}\nif (m365Hits.length > 0) {\n  result.has_microsoft_365 = true;\n  result.email_provider = result.email_provider || 'microsoft_365';\n  addVendor('microsoft_365');\n}\n\n// --- Teams detection via SRV ---\nconst teamsSignals = [];\nfor (const srv of ['_sipfederationtls._tcp', '_sip._tls']) {\n  const ans = await dnsQuery(`${srv}.${domain}`, 'SRV');\n  for (const a of ans) {\n    const target = (a.data || '').toLowerCase();\n    if (target.includes('lync.com') || target.includes('teams.microsoft.com')) teamsSignals.push(srv);\n  }\n}\nif (m365Hits.includes('lyncdiscover')) teamsSignals.push('lyncdiscover');\nif (m365Hits.includes('sip')) teamsSignals.push('sip');\nif (teamsSignals.length > 0) {\n  result.has_microsoft_teams = true;\n  addVendor('microsoft_teams');\n}\n\n// --- Azure CNAME probes ---\nconst azureProbes = ['www', 'api', 'app', 'portal', 'login', 'sts', 'adfs', 'fs', 'mail', 'remote', 'vpn', 'intranet'];\nfor (const sub of azureProbes) {\n  const ans = await dnsQuery(`${sub}.${domain}`, 'CNAME');\n  for (const a of ans) {\n    const target = (a.data || '').replace(/\\.$/, '').toLowerCase();\n    for (const [suffix, svc] of Object.entries(AZURE_CNAME_TARGETS)) {\n      if (target.endsWith(suffix) || target === suffix.replace(/^\\./, '')) {\n        if (!result.azure_services.includes(svc)) result.azure_services.push(svc);\n      }\n    }\n  }\n}\nif (result.azure_services.length > 0) addVendor('azure');\n\n// --- CRM CNAME probes ---\nconst crmProbes = ['crm', 'portal', 'support', 'help', 'helpdesk', 'service', 'tickets', 'kb', 'info'];\nconst crmCnameHits = [];\nfor (const sub of crmProbes) {\n  const ans = await dnsQuery(`${sub}.${domain}`, 'CNAME');\n  for (const a of ans) {\n    const target = (a.data || '').replace(/\\.$/, '').toLowerCase();\n    for (const [suffix, crm] of Object.entries(CRM_CNAME_TARGETS)) {\n      if (target.endsWith(suffix) && !crmCnameHits.includes(crm)) crmCnameHits.push(crm);\n    }\n  }\n}\n\n// Merge CRM signals\nconst crmAll = [...new Set([...crmCnameHits, ...crmTxtHits])];\nconst spfCrms = ['salesforce', 'hubspot', 'zoho'].filter(v => result.vendors_detected.includes(v) && !crmAll.includes(v));\ncrmAll.push(...spfCrms);\nif (crmAll.length === 1) result.crm_detected = crmAll[0];\nelse if (crmAll.length > 1) result.crm_detected = crmAll;\nfor (const crm of crmAll) addVendor(crm);\n\n// --- Email security score ---\nlet score = 0;\nif (spfRecord) score += 3;\nif (result.dmarc_policy) {\n  score += 2;\n  if (result.dmarc_policy === 'reject') score += 2;\n  else if (result.dmarc_policy === 'quarantine') score += 1;\n}\nif (result.security_tools.length > 0) score += 2;\nif (result.has_microsoft_365 || result.has_google_workspace) score += 1;\nresult.email_security_score = Math.min(score, 10);\n\nreturn [{ json: result }];"
+      },
+      "id": "dns-detection",
+      "name": "DNS Detection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// TechDetect SSL Layer — via crt.sh Certificate Transparency\n// ============================================================\n\nconst domain = $('Parse Input').first().json.domain;\nconst layers = $('Parse Input').first().json.layers.split(',').map(l => l.trim());\n\nif (!layers.includes('ssl')) return [{ json: { _skip_ssl: true } }];\n\nconst SUBDOMAIN_PATTERNS_PREFIX = {\n  'd365': ['dynamics_365', 'erp'],\n  'dynamics': ['dynamics_365', 'erp'],\n  'erp': ['erp_generic', 'erp'],\n  'sap': ['sap', 'erp'],\n  'navision': ['dynamics_nav', 'erp'],\n  'movex': ['movex', 'erp'],\n  'crm': ['crm_generic', 'crm'],\n  'sharepoint': ['sharepoint', 'collaboration'],\n  'citrix': ['citrix', 'network'],\n  'jira': ['jira', 'devtools'],\n  'confluence': ['confluence', 'devtools'],\n  'gitlab': ['gitlab', 'devtools'],\n  'grafana': ['grafana', 'monitoring'],\n  'prometheus': ['prometheus', 'monitoring'],\n  'zabbix': ['zabbix', 'monitoring'],\n  'adfs': ['adfs', 'identity'],\n  'webmail': ['webmail', 'email'],\n  'autodiscover': ['exchange', 'email'],\n};\n\nconst SUBDOMAIN_PATTERNS_EXACT = {\n  'nav': ['dynamics_nav', 'erp'],\n  'ax': ['dynamics_ax', 'erp'],\n  'gp': ['dynamics_gp', 'erp'],\n  'bc': ['dynamics_bc', 'erp'],\n  'vpn': ['vpn', 'network'],\n  'rdp': ['rdp', 'network'],\n  'sso': ['sso', 'identity'],\n  'owa': ['outlook_web', 'email'],\n  'mail': ['mail_server', 'email'],\n  'smtp': ['smtp', 'email'],\n  'imap': ['imap', 'email'],\n  'teams': ['teams', 'collaboration'],\n  'remote': ['remote_access', 'network'],\n  'login': ['login', 'identity'],\n};\n\nconst result = {\n  subdomains_found: 0,\n  subdomains: [],\n  erp_signals: [],\n  has_legacy_erp: false,\n  has_dynamics_365: false,\n  services_detected: {},\n};\n\ntry {\n  const resp = await fetch(`https://crt.sh/?q=%25.${domain}&output=json`, {\n    headers: { 'User-Agent': 'TechDetect/1.0 (+https://github.com/promptgtm-shared/techdetect)' },\n    signal: AbortSignal.timeout(15000),\n  });\n  if (!resp.ok) return [{ json: result }];\n  const certs = await resp.json();\n\n  const seen = new Set();\n  for (const cert of certs) {\n    for (const field of ['common_name', 'name_value']) {\n      const names = (cert[field] || '').split('\\n');\n      for (let name of names) {\n        name = name.trim().toLowerCase().replace('*.', '');\n        if (name.endsWith(`.${domain}`) && name !== domain) {\n          const prefix = name.replace(`.${domain}`, '');\n          if (!prefix.includes('.')) seen.add(prefix);\n        }\n      }\n    }\n  }\n\n  result.subdomains = [...seen].sort();\n  result.subdomains_found = seen.size;\n\n  function addMatch(sub, vendor, category) {\n    if (category === 'erp' && !result.erp_signals.includes(vendor)) result.erp_signals.push(vendor);\n    if (!result.services_detected[vendor]) result.services_detected[vendor] = category;\n  }\n\n  for (const sub of seen) {\n    for (const [pattern, [vendor, category]] of Object.entries(SUBDOMAIN_PATTERNS_PREFIX)) {\n      if (sub.startsWith(pattern)) addMatch(sub, vendor, category);\n    }\n    for (const [pattern, [vendor, category]] of Object.entries(SUBDOMAIN_PATTERNS_EXACT)) {\n      if (sub === pattern || sub.startsWith(`${pattern}-`) || sub.startsWith(`${pattern}.`)) addMatch(sub, vendor, category);\n    }\n  }\n\n  result.has_legacy_erp = ['dynamics_nav', 'dynamics_ax', 'dynamics_gp', 'sap', 'erp_generic', 'movex'].some(v => result.erp_signals.includes(v));\n  result.has_dynamics_365 = result.erp_signals.includes('dynamics_365') || result.erp_signals.includes('dynamics_bc');\n} catch (e) {\n  // crt.sh timeout or error — return empty SSL result\n}\n\nreturn [{ json: result }];"
+      },
+      "id": "ssl-detection",
+      "name": "SSL Detection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// TechDetect HTTP Layer — headers + CMS detection\n// ============================================================\n\nconst domain = $('Parse Input').first().json.domain;\nconst layers = $('Parse Input').first().json.layers.split(',').map(l => l.trim());\n\nif (!layers.includes('http')) return [{ json: { _skip_http: true } }];\n\nconst HTTP_SERVER_MAP = {\n  'nginx': 'nginx',\n  'apache': 'apache',\n  'microsoft-iis': 'iis',\n  'litespeed': 'litespeed',\n  'cloudflare': 'cloudflare',\n  'openresty': 'openresty',\n  'caddy': 'caddy',\n};\n\nconst CDN_HEADERS = {\n  'cf-ray': 'cloudflare',\n  'x-amz-cf-id': 'aws_cloudfront',\n  'x-vercel-id': 'vercel',\n  'x-netlify-request-id': 'netlify',\n  'x-fastly-request-id': 'fastly',\n  'x-azure-ref': 'azure_cdn',\n};\n\nconst CMS_PATHS = {\n  '/wp-login.php': 'wordpress',\n  '/administrator/': 'joomla',\n  '/user/login': 'drupal',\n  '/ghost/': 'ghost',\n  '/typo3/': 'typo3',\n};\n\nconst result = {\n  web_server: null,\n  web_framework: null,\n  cms: null,\n  cdn: null,\n  hosting: null,\n  security_headers: [],\n};\n\ntry {\n  const resp = await fetch(`https://${domain}`, {\n    method: 'HEAD',\n    redirect: 'follow',\n    signal: AbortSignal.timeout(8000),\n  });\n  const headers = Object.fromEntries([...resp.headers.entries()].map(([k, v]) => [k.toLowerCase(), v]));\n\n  // Web server\n  const server = (headers['server'] || '').toLowerCase();\n  for (const [pattern, name] of Object.entries(HTTP_SERVER_MAP)) {\n    if (server.includes(pattern)) { result.web_server = name; break; }\n  }\n  if (!result.web_server && server) result.web_server = server.split('/')[0];\n\n  // Framework\n  const powered = headers['x-powered-by'] || '';\n  if (powered) result.web_framework = powered;\n\n  // CDN\n  for (const [header, cdn] of Object.entries(CDN_HEADERS)) {\n    if (headers[header] && cdn) { result.cdn = cdn; break; }\n  }\n\n  // Hosting hints\n  if (headers['x-amz-request-id'] || headers['x-amz-id-2']) result.hosting = 'aws';\n  else if (headers['x-azure-ref']) result.hosting = 'azure';\n  else if (headers['x-goog-generation']) result.hosting = 'gcp';\n\n  // Security headers\n  const secHeaders = {\n    'strict-transport-security': 'HSTS',\n    'content-security-policy': 'CSP',\n    'x-frame-options': 'X-Frame-Options',\n    'x-content-type-options': 'X-Content-Type-Options',\n    'referrer-policy': 'Referrer-Policy',\n    'permissions-policy': 'Permissions-Policy',\n  };\n  for (const [h, label] of Object.entries(secHeaders)) {\n    if (headers[h]) result.security_headers.push(label);\n  }\n} catch (e) {\n  // HTTP failed — return empty\n}\n\n// CMS detection via well-known paths\nfor (const [path, cms] of Object.entries(CMS_PATHS)) {\n  try {\n    const resp = await fetch(`https://${domain}${path}`, {\n      method: 'HEAD',\n      redirect: 'manual',\n      signal: AbortSignal.timeout(5000),\n    });\n    if (resp.status < 404) { result.cms = cms; break; }\n  } catch (e) {}\n}\n\nreturn [{ json: result }];"
+      },
+      "id": "http-detection",
+      "name": "HTTP Detection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// Merge all detection layers into final output\n// ============================================================\n\nconst domain = $('Parse Input').first().json.domain;\nconst layers = $('Parse Input').first().json.layers;\n\nconst dns = $('DNS Detection').first().json;\nconst ssl = $('SSL Detection').first().json;\nconst http = $('HTTP Detection').first().json;\n\nconst output = {\n  domain: domain,\n  detected_at: new Date().toISOString(),\n  layers_used: layers.split(',').map(l => l.trim()),\n\n  // DNS\n  email_provider: dns.email_provider || null,\n  has_microsoft_365: dns.has_microsoft_365 || false,\n  has_microsoft_teams: dns.has_microsoft_teams || false,\n  has_google_workspace: dns.has_google_workspace || false,\n  mx_records: dns.mx_records || [],\n  dns_provider: dns.dns_provider || null,\n  azure_services: dns.azure_services || [],\n  crm_detected: dns.crm_detected || null,\n  domain_verifications: dns.domain_verifications || [],\n  marketing_tools: dns.marketing_tools || [],\n  security_tools: dns.security_tools || [],\n  email_delivery_tools: dns.email_delivery_tools || [],\n  dmarc_policy: dns.dmarc_policy || null,\n  email_security_score: dns.email_security_score || 0,\n\n  // SSL\n  subdomains_found: ssl.subdomains_found || 0,\n  subdomains: ssl.subdomains || [],\n  erp_signals: ssl.erp_signals || [],\n  has_legacy_erp: ssl.has_legacy_erp || false,\n  has_dynamics_365: ssl.has_dynamics_365 || false,\n  services_detected: ssl.services_detected || {},\n\n  // HTTP\n  web_server: http.web_server || null,\n  web_framework: http.web_framework || null,\n  cms: http.cms || null,\n  cdn: http.cdn || null,\n  hosting: http.hosting || null,\n  security_headers: http.security_headers || [],\n};\n\n// Merge vendors\nconst vendors = [...(dns.vendors_detected || [])];\nif (output.has_legacy_erp || output.has_dynamics_365) {\n  for (const erp of output.erp_signals) { if (!vendors.includes(erp)) vendors.push(erp); }\n}\nif (output.cms && !vendors.includes(output.cms)) vendors.push(output.cms);\nif (output.cdn && !vendors.includes(output.cdn)) vendors.push(output.cdn);\noutput.vendors_detected = vendors;\n\n// Tech fit score (example: ICP weighting for M365 + legacy ERP shops)\nconst m365 = output.has_microsoft_365 ? 2 : 0;\nconst erp = (output.has_legacy_erp || output.has_dynamics_365) ? 3 : 0;\noutput.tech_fit_score = m365 + erp;\n\n// Summary\nconst parts = [];\nif (output.has_microsoft_365) parts.push('Microsoft 365');\nelse if (output.has_google_workspace) parts.push('Google Workspace');\nelse if (output.email_provider) parts.push(output.email_provider.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase()));\nif (output.email_provider && !['microsoft_365', 'google_workspace'].includes(output.email_provider)) {\n  parts.push(output.email_provider.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase()));\n}\nif (output.azure_services.length > 0) {\n  parts.push('Azure (' + output.azure_services.map(s => s.replace('azure_', '').replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase())).join(', ') + ')');\n}\nconst crm = output.crm_detected;\nif (crm) {\n  const crmList = Array.isArray(crm) ? crm : [crm];\n  parts.push(...crmList.map(v => v.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase())));\n}\nfor (const v of output.erp_signals) parts.push(v.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase()));\nif (output.cms) parts.push(output.cms.replace(/\\b\\w/g, c => c.toUpperCase()));\nif (output.cdn) parts.push(output.cdn.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase()));\nfor (const v of output.marketing_tools) parts.push(v.replace(/_/g, ' ').replace(/\\b\\w/g, c => c.toUpperCase()));\noutput.tech_stack_summary = parts.length > 0 ? parts.join(', ') : 'No technologies detected';\n\nreturn [{ json: output }];"
+      },
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "respond-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1140, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Input": {
+      "main": [
+        [
+          {
+            "node": "DNS Detection",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "SSL Detection",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP Detection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DNS Detection": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SSL Detection": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Detection": {
+      "main": [
+        [
+          {
+            "node": "Merge Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "techdetect"
+    },
+    {
+      "name": "gtmengineer"
+    }
+  ]
+}

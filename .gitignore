@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+*.csv
+*.json
+!n8n-techdetect-workflow.json
+.DS_Store
